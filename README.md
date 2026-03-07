@@ -183,7 +183,7 @@ $$x_{ig} \sim \text{NB}(\mu_{ig},\; \theta_g)$$
 
 where $\mu_{ig}$ is the expected count and $\theta_g$ controls overdispersion (smaller $\theta$ = more variance). The NB probability mass function is:
 
-$$P(x \mid \mu, \theta) = \frac{\Gamma(x + \theta)}{\Gamma(\theta)\,\Gamma(x+1)} \left(\frac{\mu}{\mu + \theta}\right)^x \left(\frac{\theta}{\mu + \theta}\right)^\theta$$
+$$P(x \mid \mu, \theta) = \frac{\Gamma(x + \theta)}{\Gamma(\theta)\,\Gamma(x+1)} \left(\frac{\mu}{\mu + \theta}\right)^{x} \left(\frac{\theta}{\mu + \theta}\right)^{\theta}$$
 
 The reconstruction loss is the negative log-likelihood averaged over all cells and genes:
 
@@ -191,7 +191,7 @@ $$\mathcal{L}_{\text{recon}} = -\frac{1}{N \cdot G} \sum_{i,g} \log P(x_{ig} \mi
 
 which expands to:
 
-$$\mathcal{L}_{\text{recon}} = -\frac{1}{N \cdot G} \sum_{i,g} \Big[\log\Gamma(x_{ig} + \theta_{ig}) - \log\Gamma(\theta_{ig}) - \log\Gamma(x_{ig}+1) + x_{ig}\log\frac{\mu_{ig}}{\mu_{ig}+\theta_{ig}} + \theta_{ig}\log\frac{\theta_{ig}}{\mu_{ig}+\theta_{ig}}\Big]$$
+$$\mathcal{L}_{\text{recon}} = -\frac{1}{N \cdot G} \sum_{i,g} \Big[\log\Gamma(x_{ig} + \theta_{ig}) - \log\Gamma(\theta_{ig}) - \log\Gamma(x_{ig} + 1) + x_{ig} \log\frac{\mu_{ig}}{\mu_{ig} + \theta_{ig}} + \theta_{ig} \log\frac{\theta_{ig}}{\mu_{ig} + \theta_{ig}}\Big]$$
 
 **How the decoder parameterizes $\mu$ and $\theta$.** The decoder trunk maps `(z, cond_onehot, log_library)` through two hidden layers (128→256 with BatchNorm + ReLU), then splits into two heads:
 
