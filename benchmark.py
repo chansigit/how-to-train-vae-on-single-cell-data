@@ -35,8 +35,8 @@ parser.add_argument("--checkpoint-dir", type=str, default=None,
                     help="Directory containing *_model.pt checkpoints (default: data-dir)")
 parser.add_argument("--output-dir", type=str, default=None,
                     help="Directory for CSV and heatmap output (default: checkpoint-dir)")
-parser.add_argument("--split", choices=["train", "test", "all"], default="all",
-                    help="Data split to evaluate on (default: all)")
+parser.add_argument("--split", choices=["train", "test", "all"], default="test",
+                    help="Data split to evaluate on (default: test)")
 args = parser.parse_args()
 
 # ---------------------------------------------------------------------------

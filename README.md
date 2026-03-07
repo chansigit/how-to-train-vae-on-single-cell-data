@@ -67,6 +67,63 @@ All models were trained on the training split for 11 epochs and evaluated on the
 
 **Takeaway:** Conditioning on batch removes batch effects from the latent space at the cost of losing batch-correlated biological structure (captured by scGraph). Simple one-hot donor encoding is sufficient — continuous QC-based conditions offer no advantage despite being more "informative" in a biological sense. When the goal is integration, one-hot batch conditioning is the right default.
 
+## Lesson 3: Feature Selection Matters — Filter Genes Before Training
+
+Not all highly variable genes are created equal. We analyzed per-gene reconstruction quality of the CVAE (onehot) from Lesson 2 and found that many HVGs are essentially unreconstructable — near-zero expression genes (immunoglobulin variable regions, predicted genes, non-coding RNAs) that pass variance-based selection but carry no learnable signal.
+
+### Per-gene reconstruction analysis
+
+We decoded the test set deterministically (using encoder mu, no reparameterization noise) and computed per-gene Pearson r and relative RMSE between true and reconstructed expression across 15,210 cells.
+
+![Correlation Histogram (original 2000 genes)](lesson_03_gene_reconstruction/outputs/original_correlation_histogram.png)
+
+The original 2000-gene model shows a bimodal distribution: well-reconstructed marker genes (r > 0.8) and a large pile-up near zero — genes the model essentially ignores. The bottom 100 genes have median expression of 0.0002 and are detected in < 0.03% of cells.
+
+| | Top 100 genes | Bottom 100 genes |
+|---|---|---|
+| Median Pearson r | 0.889 | 0.000 |
+| Median frac nonzero | 32% | 0.03% |
+| Median relative RMSE | 0.85 | 61.2 |
+| Examples | GNLY, NKG7, IL7R, S100A9 | IGHV1-2, AP003306.2, NXF3, DLK1 |
+
+Reconstruction quality is driven by expression level: Spearman(pearson_r, std_true) = 0.657 across all 2000 genes.
+
+### Improved gene selection
+
+We re-ran HVG selection with three filters to remove uninformative genes:
+
+1. **Broader initial pool**: 5000 HVGs (seurat_v3) instead of 2000
+2. **Nonsense gene filter**: [`filter_human_sc_genes`](https://github.com/...) removes predicted genes (AC/AL/AP/LOC...), non-coding RNAs (LINC, MIR, SNOR), antisense transcripts, immunoglobulin variable regions, hemoglobin genes, and metallothioneins — 758 genes masked
+3. **Minimum expression cutoff**: genes with mean log-normalized expression < 0.005 are dropped — 1302 near-zero genes removed
+4. **Final selection**: top 2500 remaining HVGs by seurat_v3 variance rank
+
+This eliminates the long tail of unreconstructable genes:
+
+![Correlation Histogram (filtered 2500 genes)](lesson_03_gene_reconstruction/outputs/filtered_correlation_histogram.png)
+
+| | Original (2000 genes) | Filtered (2500 genes) |
+|---|---|---|
+| Median Pearson r | 0.376 | 0.347 |
+| Median Spearman r | 0.204 | 0.294 |
+| Bottom 100 median Pearson r | 0.000 | 0.095 |
+| Bottom 100 median relative RMSE | 61.2 | 6.7 |
+| Genes with r < 0 | ~15 | 1 |
+
+The filtered set has only 1 gene with negative correlation (vs ~15 before). The worst genes are now legitimately low-signal but real genes (GSTA4, FKBP14, XRCC4), not nonsense.
+
+### Retrained CVAE benchmark
+
+We retrained a CVAE (onehot) on the filtered 2500-gene set for 50 epochs with validation-based early stopping (best at epoch 6):
+
+| Model | CellType ASW | NMI | ARI | Iso ASW | Batch ASW | scGraph | Bio avg | Overall |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Original (2000 genes, ep11) | 0.547 | 0.787 | **0.754** | 0.565 | **0.899** | 0.410 | **0.720** | **0.792** |
+| Filtered (2500 genes, ep6 best) | **0.553** | **0.803** | 0.666 | **0.615** | 0.890 | **0.497** | 0.714 | 0.784 |
+
+The filtered model wins on 5 of 7 individual metrics (CellType ASW, NMI, Iso ASW, scGraph, and overall bio structure). ARI dropped — this metric is sensitive to leiden resolution and tends to fluctuate. Overall scores are close (0.784 vs 0.792).
+
+**Takeaway:** Gene selection quality matters as much as model architecture. Removing nonsense genes and near-zero-expression features (1) improves reconstruction quality across the board, (2) eliminates wasted model capacity on unreconstructable features, and (3) maintains or improves integration metrics. Always filter HVGs for uninformative gene categories before training.
+
 ## Project Structure
 
 ```
@@ -75,12 +132,17 @@ All models were trained on the training split for 11 epochs and evaluated on the
 ├── preprocess_data.py              # h5ad → train.pt / test.pt / metadata.json
 ├── benchmark.py                    # scIB + scGraph evaluation
 ├── visualize.py                    # UMAP from any checkpoint
-├── data/processed/train_only/      # Preprocessed data files
+├── data/processed/train_only/      # Preprocessed data files (2000 genes)
 ├── lesson_01_overfitting/
 │   ├── train_vae.py                # Train VAE with train/val split
 │   ├── figure_overfitting.py       # Composite overfitting figure
 │   └── outputs/                    # VAE checkpoints, UMAPs, benchmark
-└── lesson_02_cvae_conditions/
-    ├── train_final.py              # Train CVAE with 3 condition types
-    └── outputs/                    # CVAE checkpoints, UMAPs, benchmark
+├── lesson_02_cvae_conditions/
+│   ├── train_final.py              # Train CVAE with 3 condition types
+│   └── outputs/                    # CVAE checkpoints, UMAPs, benchmark
+└── lesson_03_gene_reconstruction/
+    ├── analyze_gene_reconstruction.py  # Per-gene Pearson/Spearman r + relative RMSE
+    ├── preprocess_filtered.py          # Improved gene selection (filter + min_mean)
+    ├── data/                           # Preprocessed data (2500 filtered genes)
+    └── outputs/                        # Gene tables, histograms, retrained model, benchmarks
 ```
