@@ -173,6 +173,40 @@ Both models use the **same encoder input** — `log1p(normalize_total(X_counts))
 
 The NB decoder computes `px_scale = softmax(h)` (gene proportions) and `theta = softplus(h)` (overdispersion), then `mu = library_size × px_scale`. This forces the decoder to model gene proportions rather than absolute expression levels.
 
+### Why NB, and how the loss works
+
+**The problem with MSE.** MSE on log-normalized data treats gene expression as a continuous Gaussian variable. But raw scRNA-seq counts are non-negative integers with high variance — a gene with mean expression 5 might routinely produce counts of 0 or 20 in individual cells. Log-normalization compresses this variance, and MSE penalizes deviations symmetrically around the mean. This is a poor match: the noise model of scRNA-seq is *multiplicative* (variance scales with mean), not additive.
+
+**The negative binomial distribution** models count data with overdispersion. For each gene $g$ in cell $i$, we assume:
+
+$$x_{ig} \sim \text{NB}(\mu_{ig},\; \theta_g)$$
+
+where $\mu_{ig}$ is the expected count and $\theta_g$ controls overdispersion (smaller $\theta$ = more variance). The NB probability mass function is:
+
+$$P(x \mid \mu, \theta) = \frac{\Gamma(x + \theta)}{\Gamma(\theta)\,\Gamma(x+1)} \left(\frac{\mu}{\mu + \theta}\right)^x \left(\frac{\theta}{\mu + \theta}\right)^\theta$$
+
+The reconstruction loss is the negative log-likelihood averaged over all cells and genes:
+
+$$\mathcal{L}_{\text{recon}} = -\frac{1}{N \cdot G} \sum_{i,g} \log P(x_{ig} \mid \mu_{ig}, \theta_{ig})$$
+
+which expands to:
+
+$$\mathcal{L}_{\text{recon}} = -\frac{1}{N \cdot G} \sum_{i,g} \Big[\log\Gamma(x_{ig} + \theta_{ig}) - \log\Gamma(\theta_{ig}) - \log\Gamma(x_{ig}+1) + x_{ig}\log\frac{\mu_{ig}}{\mu_{ig}+\theta_{ig}} + \theta_{ig}\log\frac{\theta_{ig}}{\mu_{ig}+\theta_{ig}}\Big]$$
+
+**How the decoder parameterizes $\mu$ and $\theta$.** The decoder trunk maps `(z, cond_onehot, log_library)` through two hidden layers (128→256 with BatchNorm + ReLU), then splits into two heads:
+
+1. **Scale head**: `Linear(256, n_genes)` → `softmax` → gene proportions $\pi_{ig}$ that sum to 1 across genes. The expected count is $\mu_{ig} = L_i \cdot \pi_{ig}$, where $L_i = \exp(\log\_\text{library}_i)$ is the cell's total raw count. This factorization separates *what* the cell expresses (proportions, learned) from *how deeply* it was sequenced (library size, observed).
+
+2. **Dispersion head**: `Linear(256, n_genes)` → `softplus` → per-gene, per-cell overdispersion $\theta_{ig} > 0$. When $\theta$ is large, the NB approaches a Poisson; when small, variance far exceeds the mean.
+
+**The full ELBO** combines reconstruction with the KL divergence on the latent space, identical to the MSE model:
+
+$$\mathcal{L} = \mathcal{L}_{\text{recon}} + \beta \cdot D_{\text{KL}}\big(q(z|x) \,\|\, p(z)\big)$$
+
+where $\beta$ ramps from 0 to 1 over 50 epochs (KL annealing). The key insight is that only $\mathcal{L}_{\text{recon}}$ differs between MSE and NB — the encoder, KL term, and annealing schedule are identical.
+
+**Why this matters for the latent space.** The NB loss evaluates reconstruction on raw counts, where the signal-to-noise ratio varies across genes and cells in a biologically meaningful way. Highly-expressed marker genes contribute more to the likelihood than near-zero genes, naturally weighting the loss toward informative features. MSE on log-normalized data flattens this hierarchy — a 0.01 deviation on a near-zero gene is penalized the same as on a highly-expressed gene.
+
 ### Benchmark results
 
 ![MSE vs NB Benchmark](lesson_05_nb_loss/outputs/benchmark_heatmap.png)
