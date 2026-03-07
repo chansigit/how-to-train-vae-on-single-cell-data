@@ -95,8 +95,14 @@ def main():
     test_donors = [donors[i] for i in test_idx]
 
     # Per-cell QC metrics (from raw adata, before HVG/normalization)
+    # log1p-transform nFeature and nCount to put them on comparable scale to pct_mt
     qc_cols = ["nFeature_RNA", "nCount_RNA", "pct_counts_mt"]
-    cell_qc_all = np.column_stack([adata.obs[col].values.astype(np.float32) for col in qc_cols])
+    log_cols = {"nFeature_RNA", "nCount_RNA"}
+    cell_qc_all = np.column_stack([
+        np.log1p(adata.obs[col].values.astype(np.float32)) if col in log_cols
+        else adata.obs[col].values.astype(np.float32)
+        for col in qc_cols
+    ])
     train_cell_qc = torch.from_numpy(cell_qc_all[train_idx])
     test_cell_qc = torch.from_numpy(cell_qc_all[test_idx])
 
@@ -114,15 +120,18 @@ def main():
     (out / "gene_names.txt").write_text("\n".join(gene_names) + "\n")
 
     # ------------------------------------------------------------------
-    # Per-batch QC stats (computed on raw data before normalization)
+    # Per-batch QC stats (log1p for nFeature/nCount, raw for pct_mt)
     # ------------------------------------------------------------------
     qc_cols = ["nFeature_RNA", "nCount_RNA", "pct_counts_mt"]
     batch_qc_stats = {}
     for donor in donor_categories:
         mask = adata.obs["donor"] == donor
-        means = [float(adata.obs.loc[mask, col].mean()) for col in qc_cols]
+        means = []
+        for col in qc_cols:
+            val = float(adata.obs.loc[mask, col].mean())
+            means.append(float(np.log1p(val)) if col in log_cols else val)
         batch_qc_stats[donor] = means
-    print(f"Batch QC stats ({qc_cols}):")
+    print(f"Batch QC stats (log1p nFeature/nCount, raw pct_mt):")
     for d, v in batch_qc_stats.items():
         print(f"  {d}: {[f'{x:.2f}' for x in v]}")
 

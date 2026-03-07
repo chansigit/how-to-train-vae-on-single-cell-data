@@ -28,33 +28,33 @@ Each cell gets a binary indicator vector for its donor. Cell from P3 → `[0,0,1
 
 ### Condition 2: Batch-level QC summary (`batch_qc`, 3-dim)
 
-Instead of an arbitrary ID, we summarize each batch by its mean QC profile — `[nFeature_RNA, nCount_RNA, pct_counts_mt]` — then z-score across the 8 batches. The raw values show a clear two-group structure (P1–P4 are lower-depth, P5–P8 are higher-depth):
+Instead of an arbitrary ID, we summarize each batch by its mean QC profile — `[log1p(nFeature_RNA), log1p(nCount_RNA), pct_counts_mt]` — then z-score across the 8 batches. We apply log1p to nFeature and nCount to put them on a comparable scale to pct_mt (without log, counts at ~6000–10000 would dominate the ~5% mito fraction). The raw values show a clear two-group structure (P1–P4 are lower-depth, P5–P8 are higher-depth):
 
-| Donor | nFeature | nCount | pct_mt |
+| Donor | log1p(nFeature) | log1p(nCount) | pct_mt |
 |:-----:|:--------:|:------:|:------:|
-| P1 | 1,859 | 6,531 | 5.1% |
-| P2 | 1,787 | 6,337 | 5.8% |
-| P3 | 1,860 | 6,333 | 5.3% |
-| P4 | 1,787 | 6,212 | 5.0% |
-| P5 | 2,604 | 9,525 | 7.2% |
-| P6 | 2,436 | 8,947 | 6.7% |
-| P7 | 2,495 | 10,393 | 6.0% |
-| P8 | 2,511 | 9,065 | 5.2% |
+| P1 | 7.53 | 8.78 | 5.1% |
+| P2 | 7.49 | 8.75 | 5.8% |
+| P3 | 7.53 | 8.75 | 5.3% |
+| P4 | 7.49 | 8.73 | 5.0% |
+| P5 | 7.87 | 9.16 | 7.2% |
+| P6 | 7.80 | 9.10 | 6.7% |
+| P7 | 7.82 | 9.25 | 6.0% |
+| P8 | 7.83 | 9.11 | 5.2% |
 
 After z-scoring, all cells from the same donor share the same 3-dim condition vector. This compresses 8 distinct batches into a 3-dim continuous space, which means P1–P4 get similar condition vectors — the model cannot distinguish them as well as one-hot can.
 
 ### Condition 3: Batch + cell-level QC (`cell_qc`, 6-dim)
 
-We concatenate the 3-dim batch-level QC (same as above) with each cell's own z-scored QC values: `[batch_nF, batch_nC, batch_pMt, cell_nF, cell_nC, cell_pMt]`. Unlike the other two conditions where all cells in a batch share the same vector, here every cell gets a unique condition. The idea is that cell-level QC captures technical variation at finer granularity than batch means.
+We concatenate the 3-dim batch-level QC (same as above) with each cell's own z-scored QC values (also log1p-transformed for counts): `[batch_nF, batch_nC, batch_pMt, cell_nF, cell_nC, cell_pMt]`. Unlike the other two conditions where all cells in a batch share the same vector, here every cell gets a unique condition. The idea is that cell-level QC captures technical variation at finer granularity than batch means.
 
 All models were trained on the training split for 11 epochs and evaluated on the held-out validation set:
 
 | Model | scIB-Overall | scGraph | Batch ASW |
 |-------|:---:|:---:|:---:|
 | VAE best (ep4, Lesson 1) | 0.757 | **0.552** | 0.881 |
-| CVAE (onehot, ep11) | **0.781** | 0.435 | 0.900 |
-| CVAE (batch_qc, ep11) | 0.778 | 0.407 | 0.896 |
-| CVAE (cell_qc, ep11) | 0.774 | 0.390 | **0.904** |
+| CVAE (onehot, ep11) | **0.792** | 0.410 | 0.899 |
+| CVAE (batch_qc, ep11) | 0.785 | 0.397 | 0.897 |
+| CVAE (cell_qc, ep11) | 0.773 | 0.384 | **0.904** |
 
 ![CVAE Benchmark](lesson_02_cvae_conditions/outputs/benchmark_heatmap.png)
 
