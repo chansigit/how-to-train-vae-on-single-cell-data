@@ -2,6 +2,8 @@
 
 Evaluates latent (z) embeddings for each model checkpoint,
 producing a results table (CSV) and heatmap (PNG + PDF).
+
+Auto-discovers *_model.pt files in --checkpoint-dir.
 """
 
 import argparse
@@ -21,23 +23,31 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import seaborn as sns
 
-from models import VAE, CVAE
+from models import VAE, CVAE, CVAE_Cont
 
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 parser = argparse.ArgumentParser(description="Benchmark VAE/CVAE embeddings")
 parser.add_argument("--data-dir", type=str, default="data/processed/train_only",
-                    help="Directory with train.pt, test.pt, metadata.json, and checkpoints")
-parser.add_argument("--split", choices=["train", "test", "all"], default="test",
-                    help="Data split to evaluate on (default: test)")
+                    help="Directory with train.pt, test.pt, metadata.json")
+parser.add_argument("--checkpoint-dir", type=str, default=None,
+                    help="Directory containing *_model.pt checkpoints (default: data-dir)")
+parser.add_argument("--output-dir", type=str, default=None,
+                    help="Directory for CSV and heatmap output (default: checkpoint-dir)")
+parser.add_argument("--split", choices=["train", "test", "all"], default="all",
+                    help="Data split to evaluate on (default: all)")
 args = parser.parse_args()
 
 # ---------------------------------------------------------------------------
 # Load data
 # ---------------------------------------------------------------------------
 data_dir = Path(args.data_dir)
-print(f"Loading data from {data_dir}/")
+ckpt_dir = Path(args.checkpoint_dir) if args.checkpoint_dir else data_dir
+out_dir = Path(args.output_dir) if args.output_dir else ckpt_dir
+out_dir.mkdir(parents=True, exist_ok=True)
+
+print(f"Data: {data_dir}/  Checkpoints: {ckpt_dir}/  Output: {out_dir}/")
 
 train_data = torch.load(data_dir / "train.pt", weights_only=False)
 test_data = torch.load(data_dir / "test.pt", weights_only=False)
@@ -64,6 +74,46 @@ print(f"Split: {args.split} | {len(X)} cells | "
       f"{len(set(cell_types))} cell types | {len(set(donors))} donors")
 
 # ---------------------------------------------------------------------------
+# Pre-compute condition vectors for all cond_types
+# ---------------------------------------------------------------------------
+# One-hot (8-dim)
+cond_onehot_all = np.zeros((len(donors), n_conditions), dtype=np.float32)
+for i, d in enumerate(donors):
+    cond_onehot_all[i, cat_to_idx[d]] = 1.0
+
+# Batch QC (3-dim, z-scored)
+batch_qc_stats = metadata.get("batch_qc_stats", {})
+if batch_qc_stats:
+    raw_batch = np.array([batch_qc_stats[d] for d in donor_categories])
+    batch_mean, batch_std = raw_batch.mean(axis=0), raw_batch.std(axis=0)
+    batch_std[batch_std == 0] = 1.0
+    normed_batch = {d: ((np.array(batch_qc_stats[d]) - batch_mean) / batch_std) for d in donor_categories}
+    cond_batch_qc_all = np.array([normed_batch[d] for d in donors], dtype=np.float32)
+
+    # Cell QC (6-dim = batch + cell)
+    cell_qc_all = torch.cat([train_data.get("cell_qc", torch.zeros(0)),
+                             test_data.get("cell_qc", torch.zeros(0))], dim=0)
+    if args.split == "train":
+        cell_qc_split = train_data.get("cell_qc", torch.zeros(0))
+    elif args.split == "test":
+        cell_qc_split = test_data.get("cell_qc", torch.zeros(0))
+    else:
+        cell_qc_split = cell_qc_all
+
+    if cell_qc_split.numel() > 0:
+        cell_qc_np = cell_qc_all.numpy()
+        cell_mean, cell_std = cell_qc_np.mean(axis=0), cell_qc_np.std(axis=0)
+        cell_std[cell_std == 0] = 1.0
+        cell_part = ((cell_qc_split.numpy() - cell_mean) / cell_std).astype(np.float32)
+        batch_part = np.array([normed_batch[d] for d in donors], dtype=np.float32)
+        cond_cell_qc_all = np.concatenate([batch_part, cell_part], axis=1)
+    else:
+        cond_cell_qc_all = None
+else:
+    cond_batch_qc_all = None
+    cond_cell_qc_all = None
+
+# ---------------------------------------------------------------------------
 # Build AnnData
 # ---------------------------------------------------------------------------
 adata = sc.AnnData(X.numpy())
@@ -71,60 +121,78 @@ adata.obs["celltype"] = pd.Categorical(cell_types)
 adata.obs["batch"] = pd.Categorical(donors)
 
 # ---------------------------------------------------------------------------
-# Encode with each checkpoint
+# Discover and encode with each checkpoint
 # ---------------------------------------------------------------------------
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Device: {device}")
 
-# Order: group best/last together per model type
-checkpoint_names = ["vae_best", "vae_last", "cvae_best", "cvae_last"]
+ckpt_paths = sorted(ckpt_dir.glob("*_model.pt"))
+if not ckpt_paths:
+    raise FileNotFoundError(f"No *_model.pt files found in {ckpt_dir}")
+
 loaded_checkpoints = []
 
-for name in checkpoint_names:
-    path = data_dir / f"{name}_model.pt"
-    if not path.exists():
-        print(f"  WARNING: {path} not found, skipping")
-        continue
-    loaded_checkpoints.append(name)
-
+for path in ckpt_paths:
+    name = path.stem.replace("_model", "")  # e.g. "cvae_onehot_final"
     print(f"Encoding with {name}...")
+
     ckpt = torch.load(path, weights_only=False)
     model_type = ckpt["model_type"]
+    cond_type = ckpt.get("cond_type")  # onehot / batch_qc / cell_qc / None
     input_dim = ckpt["input_dim"]
     latent_dim = ckpt["latent_dim"]
-    n_cond = ckpt["n_conditions"]
+    cond_dim = ckpt.get("cond_dim", 0)
+    n_cond = ckpt.get("n_conditions", 0)
 
-    if model_type == "cvae":
+    # Build model
+    if model_type == "cvae" and cond_type is not None:
+        model = CVAE_Cont(input_dim, latent_dim, cond_dim).to(device)
+    elif model_type == "cvae":
         model = CVAE(input_dim, latent_dim, n_cond).to(device)
     else:
         model = VAE(input_dim, latent_dim).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
 
+    # Select condition vector
+    if model_type == "cvae" and cond_type == "onehot":
+        cond_np = cond_onehot_all
+    elif model_type == "cvae" and cond_type == "batch_qc":
+        cond_np = cond_batch_qc_all
+    elif model_type == "cvae" and cond_type == "cell_qc":
+        cond_np = cond_cell_qc_all
+    else:
+        cond_np = None
+
     all_mu = []
     with torch.no_grad():
         for i in range(0, len(X), 512):
             batch_x = X[i:i + 512].to(device)
-            if model_type == "cvae":
+
+            if model_type == "cvae" and cond_type is None:
+                # Old-style CVAE (integer indices → one-hot inside model)
                 batch_c = torch.tensor(
                     [cat_to_idx[c] for c in donors[i:i + 512]], dtype=torch.long
                 ).to(device)
-                cond_onehot = F.one_hot(batch_c, n_cond).float()
-                enc_input = torch.cat([batch_x, cond_onehot], dim=1)
+                cond_oh = F.one_hot(batch_c, n_cond).float()
+                enc_input = torch.cat([batch_x, cond_oh], dim=1)
+                mu, _ = model.encoder(enc_input)
+            elif cond_np is not None:
+                # New-style CVAE_Cont (float condition vector)
+                batch_c = torch.from_numpy(cond_np[i:i + 512]).to(device)
+                enc_input = torch.cat([batch_x, batch_c], dim=1)
                 mu, _ = model.encoder(enc_input)
             else:
                 mu, _ = model.encoder(batch_x)
             all_mu.append(mu.cpu().numpy())
 
     adata.obsm[f"X_{name}"] = np.concatenate(all_mu, axis=0)
+    loaded_checkpoints.append(name)
 
 # ---------------------------------------------------------------------------
-# Define embeddings to evaluate (latent z only, no UMAP, no PCA)
+# Define embeddings to evaluate
 # ---------------------------------------------------------------------------
-all_embeds = {}
-for name in loaded_checkpoints:
-    all_embeds[name] = f"X_{name}"
-
+all_embeds = {name: f"X_{name}" for name in loaded_checkpoints}
 print(f"\nEvaluating {len(all_embeds)} embeddings: {list(all_embeds.keys())}")
 
 # ---------------------------------------------------------------------------
@@ -194,16 +262,30 @@ df["scIB-Bio_avg"] = df[bio_cols].mean(axis=1)
 df["scIB-Batch_avg"] = df[batch_cols].mean(axis=1)
 df["scIB-Overall"] = 0.6 * df["scIB-Bio_avg"] + 0.4 * df["scIB-Batch_avg"]
 
-# Order rows: group best/last per model
-row_order = [n for n in ["vae_best", "vae_last", "cvae_best", "cvae_last"] if n in df.index]
-df = df.loc[row_order]
+# ---------------------------------------------------------------------------
+# Clean up row names for display
+# ---------------------------------------------------------------------------
+display_names = {}
+for name in df.index:
+    ckpt = torch.load(ckpt_dir / f"{name}_model.pt", weights_only=False, map_location="cpu")
+    mt = ckpt.get("model_type", "vae")
+    ct = ckpt.get("cond_type")
+    ep = ckpt.get("epoch", "?")
+    if mt == "cvae" and ct:
+        display_names[name] = f"CVAE ({ct}, ep{ep})"
+    elif mt == "cvae":
+        display_names[name] = f"CVAE (ep{ep})"
+    else:
+        label = name.replace("_", " ").replace("vae ", "VAE ")
+        display_names[name] = f"{label} (ep{ep})"
+df = df.rename(index=display_names)
 
 print("\n" + "=" * 120)
 print("BENCHMARK RESULTS")
 print("=" * 120)
 print(df.round(4).to_string())
 
-csv_path = data_dir / "benchmark_results.csv"
+csv_path = out_dir / "benchmark_results.csv"
 df.to_csv(csv_path)
 print(f"\nTable saved to {csv_path}")
 
@@ -227,7 +309,7 @@ plt.yticks(rotation=0)
 fig.tight_layout()
 
 for ext in ["png", "pdf"]:
-    path = data_dir / f"benchmark_heatmap.{ext}"
+    path = out_dir / f"benchmark_heatmap.{ext}"
     fig.savefig(path, dpi=150, bbox_inches="tight")
     print(f"Heatmap saved to {path}")
 plt.close(fig)

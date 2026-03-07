@@ -68,6 +68,28 @@ class VAE(nn.Module):
         return recon, mu, logvar
 
 
+class CVAE_Cont(nn.Module):
+    """CVAE with continuous condition vectors (e.g. QC stats per batch)."""
+    def __init__(self, input_dim, latent_dim, cond_dim):
+        super().__init__()
+        self.cond_dim = cond_dim
+        self.encoder = Encoder(input_dim + cond_dim, latent_dim)
+        self.decoder = Decoder(latent_dim + cond_dim, input_dim)
+
+    def reparameterize(self, mu, logvar):
+        std = torch.exp(0.5 * logvar)
+        eps = torch.randn_like(std)
+        return mu + eps * std
+
+    def forward(self, x, cond_vec):
+        enc_input = torch.cat([x, cond_vec], dim=1)
+        mu, logvar = self.encoder(enc_input)
+        z = self.reparameterize(mu, logvar)
+        dec_input = torch.cat([z, cond_vec], dim=1)
+        recon = self.decoder(dec_input)
+        return recon, mu, logvar
+
+
 class CVAE(nn.Module):
     def __init__(self, input_dim, latent_dim, n_conditions):
         super().__init__()

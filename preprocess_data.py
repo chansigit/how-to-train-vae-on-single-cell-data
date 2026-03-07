@@ -94,16 +94,37 @@ def main():
     train_donors = [donors[i] for i in train_idx]
     test_donors = [donors[i] for i in test_idx]
 
+    # Per-cell QC metrics (from raw adata, before HVG/normalization)
+    qc_cols = ["nFeature_RNA", "nCount_RNA", "pct_counts_mt"]
+    cell_qc_all = np.column_stack([adata.obs[col].values.astype(np.float32) for col in qc_cols])
+    train_cell_qc = torch.from_numpy(cell_qc_all[train_idx])
+    test_cell_qc = torch.from_numpy(cell_qc_all[test_idx])
+
     torch.save({"X": torch.from_numpy(to_dense(adata_train.X)),
                 "cell_types": train_ct_l1,
                 "cell_types_l2": train_ct_l2,
-                "donor": train_donors}, out / "train.pt")
+                "donor": train_donors,
+                "cell_qc": train_cell_qc}, out / "train.pt")
     torch.save({"X": torch.from_numpy(to_dense(adata_test.X)),
                 "cell_types": test_ct_l1,
                 "cell_types_l2": test_ct_l2,
-                "donor": test_donors}, out / "test.pt")
+                "donor": test_donors,
+                "cell_qc": test_cell_qc}, out / "test.pt")
 
     (out / "gene_names.txt").write_text("\n".join(gene_names) + "\n")
+
+    # ------------------------------------------------------------------
+    # Per-batch QC stats (computed on raw data before normalization)
+    # ------------------------------------------------------------------
+    qc_cols = ["nFeature_RNA", "nCount_RNA", "pct_counts_mt"]
+    batch_qc_stats = {}
+    for donor in donor_categories:
+        mask = adata.obs["donor"] == donor
+        means = [float(adata.obs.loc[mask, col].mean()) for col in qc_cols]
+        batch_qc_stats[donor] = means
+    print(f"Batch QC stats ({qc_cols}):")
+    for d, v in batch_qc_stats.items():
+        print(f"  {d}: {[f'{x:.2f}' for x in v]}")
 
     metadata = {
         "hvg_mode": args.hvg_mode,
@@ -113,6 +134,7 @@ def main():
         "n_test": adata_test.n_obs,
         "n_genes": len(gene_names),
         "donor_categories": donor_categories,
+        "batch_qc_stats": batch_qc_stats,
     }
     (out / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 

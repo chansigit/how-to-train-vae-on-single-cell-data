@@ -5,7 +5,10 @@ Expects preprocessed data from preprocess_data.py.
 
 import argparse
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import torch
 from torch.utils.data import DataLoader, TensorDataset
@@ -31,12 +34,16 @@ parser.add_argument("--model", choices=["vae", "cvae"], default="vae",
                     help="Model type (default: vae)")
 parser.add_argument("--condition-key", type=str, default="donor",
                     help="Key in .pt files to use as condition for CVAE (default: donor)")
+parser.add_argument("--output-dir", type=str, default=None,
+                    help="Directory for checkpoints and plots (default: <script_dir>/outputs)")
 args = parser.parse_args()
 
 # ---------------------------------------------------------------------------
 # Data loading
 # ---------------------------------------------------------------------------
 data_dir = Path(args.data_dir)
+out_dir = Path(args.output_dir) if args.output_dir else Path(__file__).resolve().parent / "outputs"
+out_dir.mkdir(parents=True, exist_ok=True)
 print(f"Loading data from {data_dir}/")
 
 train_data = torch.load(data_dir / "train.pt", weights_only=False)
@@ -150,7 +157,7 @@ for epoch in range(1, args.epochs + 1):
             "input_dim": input_dim,
             "latent_dim": LATENT_DIM,
             "n_conditions": n_conditions,
-        }, data_dir / f"{model_prefix}_best_model.pt")
+        }, out_dir / f"{model_prefix}_best_model.pt")
 
     print(f"Epoch {epoch:3d}/{args.epochs} | beta={beta:.3f} | "
           f"train={history['train_total'][-1]:.4f} (recon={history['train_recon'][-1]:.4f}, kl={history['train_kl'][-1]:.4f}) | "
@@ -166,9 +173,9 @@ torch.save({
     "input_dim": input_dim,
     "latent_dim": LATENT_DIM,
     "n_conditions": n_conditions,
-}, data_dir / f"{model_prefix}_last_model.pt")
-print(f"Best model saved to {data_dir / f'{model_prefix}_best_model.pt'} (val_loss={best_val_loss:.4f})")
-print(f"Last model saved to {data_dir / f'{model_prefix}_last_model.pt'}")
+}, out_dir / f"{model_prefix}_last_model.pt")
+print(f"Best model saved to {out_dir / f'{model_prefix}_best_model.pt'} (val_loss={best_val_loss:.4f})")
+print(f"Last model saved to {out_dir / f'{model_prefix}_last_model.pt'}")
 
 # ---------------------------------------------------------------------------
 # Loss curves — 3-panel figure
@@ -194,7 +201,7 @@ fig.suptitle(f"{args.model.upper()} Loss Curves", fontsize=14, y=1.02)
 fig.tight_layout()
 
 for ext in ["png", "pdf"]:
-    path = data_dir / f"{model_prefix}_loss_curves.{ext}"
+    path = out_dir / f"{model_prefix}_loss_curves.{ext}"
     fig.savefig(path, dpi=150, bbox_inches="tight")
     print(f"Loss curves saved to {path}")
 plt.close(fig)

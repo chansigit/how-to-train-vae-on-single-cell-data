@@ -20,12 +20,17 @@ import matplotlib.gridspec as gridspec
 import matplotlib.image as mpimg
 import seaborn as sns
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from models import VAE
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-data_dir = Path("data/processed/train_only")
+data_dir = Path(__file__).resolve().parent.parent / "data" / "processed" / "train_only"
+out_dir = Path(__file__).resolve().parent / "outputs"
+out_dir.mkdir(parents=True, exist_ok=True)
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # ---------------------------------------------------------------------------
@@ -47,7 +52,7 @@ print(f"Total: {len(X)} cells")
 embeddings = {}
 epoch_labels = {}
 for name in ["vae_best", "vae_last"]:
-    ckpt = torch.load(data_dir / f"{name}_model.pt", weights_only=False)
+    ckpt = torch.load(out_dir / f"{name}_model.pt", weights_only=False)
     model = VAE(ckpt["input_dim"], ckpt["latent_dim"]).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
@@ -79,7 +84,7 @@ for name, latent in embeddings.items():
 # ---------------------------------------------------------------------------
 # Load benchmark CSV
 # ---------------------------------------------------------------------------
-df_bench = pd.read_csv(data_dir / "benchmark_results.csv", index_col=0)
+df_bench = pd.read_csv(out_dir / "benchmark_results.csv", index_col=0)
 df_bench = df_bench.loc[["vae_best", "vae_last"]]
 
 # ---------------------------------------------------------------------------
@@ -97,7 +102,7 @@ gs = gridspec.GridSpec(
 
 # --- Row 1 (a): Loss curves (embed PNG) ---
 ax_loss = fig.add_subplot(gs[0, :])
-loss_img = mpimg.imread(str(data_dir / "vae_loss_curves.png"))
+loss_img = mpimg.imread(str(out_dir / "vae_loss_curves.png"))
 ax_loss.imshow(loss_img)
 ax_loss.axis("off")
 
@@ -141,6 +146,7 @@ display_names = {
 }
 df_plot = df_bench.rename(index=display_names).astype(float)
 
+ax_hm.set_title("Benchmarking on validation set", fontsize=11, pad=8)
 sns.heatmap(
     df_plot, annot=True, fmt=".3f", cmap="RdYlGn",
     ax=ax_hm, linewidths=0.5, linecolor="white",
@@ -174,7 +180,7 @@ ax_dn_best.text(-0.12, 0.5, "Donor", transform=ax_dn_best.transAxes,
 
 # Save
 for ext in ["png", "pdf"]:
-    path = data_dir / f"figure_overfitting.{ext}"
+    path = out_dir / f"figure_overfitting.{ext}"
     fig.savefig(path, dpi=200, bbox_inches="tight")
     print(f"Saved {path}")
 plt.close(fig)

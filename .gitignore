@@ -1,8 +1,7 @@
 # Large data files
 *.h5ad
-data/*/train.pt
-data/*/test.pt
-data/*/*.pt
+data/**/*.pt
+lesson_*/outputs/*.pt
 
 # macOS
 .DS_Store
