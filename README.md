@@ -124,6 +124,42 @@ The filtered model wins on 5 of 7 individual metrics (CellType ASW, NMI, Iso ASW
 
 **Takeaway:** Gene selection quality matters as much as model architecture. Removing nonsense genes and near-zero-expression features (1) improves reconstruction quality across the board, (2) eliminates wasted model capacity on unreconstructable features, and (3) maintains or improves integration metrics. Always filter HVGs for uninformative gene categories before training.
 
+## Lesson 4: Learning Rate × Batch Size — What Matters Most?
+
+Two fundamental hyperparameters — learning rate and batch size — can dramatically affect CVAE training dynamics. We swept 7 learning rates (2^-6 to 2^-12) × 5 batch sizes (64 to 20480) = 35 runs, using CVAE with onehot batch conditioning on the original 2000-gene data. Early stopping (patience=10, warmup=5) prevents wasting compute on converged or diverged runs.
+
+### Heatmap results
+
+![Sweep Heatmaps](lesson_04_lr_batchsize/outputs/sweep_heatmaps.png)
+
+**Left panel**: Best validation loss across the grid. The sweet spot (dark green) is in the upper-left: small batch sizes with moderate learning rates. **Center panel**: Best epoch — small-BS runs converge in 3–6 epochs while BS=20480 runs never trigger early stopping (100 epochs, annotated). **Right panel**: How much each LR deviates from the column-best — LR=2^-8 to 2^-9 is optimal at every batch size.
+
+### Top 5 configurations
+
+| Rank | LR       | BS  | Val Loss | Best Epoch |
+|------|----------|-----|----------|------------|
+| 1    | 2^-8     | 64  | **0.0441** | 4          |
+| 2    | 2^-9     | 64  | 0.0442   | 3          |
+| 3    | 2^-10    | 64  | 0.0442   | 3          |
+| 4    | 2^-8     | 128 | 0.0443   | 4          |
+| 5    | 2^-9     | 128 | 0.0444   | 4          |
+
+### Key findings
+
+1. **Batch size dominates over learning rate.** The gap between BS=64 (best ~0.044) and BS=20480 (best ~0.050) is ~0.006, while the gap between the best and worst LR at any fixed BS is only ~0.002. At every learning rate, smaller batches produce better models.
+
+2. **Large batch (20480) never converges in 100 epochs.** With only ~7 gradient steps per epoch (136,884 / 20,480), these runs are still improving at epoch 100. They would need ~500+ epochs or a learning rate warmup/scaling rule to match small-batch quality.
+
+3. **High LR converges fast but to worse optima.** LR=2^-6 + BS=64 reaches 0.0461 at epoch 5 then early-stops — it overshoots the finer structure that LR=2^-8 captures (0.0441). At BS=128 + LR=2^-6, an instability spike is visible in the loss curves at epoch 7.
+
+4. **Low LR (2^-12) underfits everywhere.** The bottom row of the heatmap is uniformly worst: 0.0451 at BS=64 (worse than LR=2^-8 by 0.001) and 0.0568 at BS=20480 (the worst run in the grid, still improving).
+
+5. **No KL collapse in any run.** KL ranges from ~0.003 (large BS, low LR, late epochs) to ~0.025 (small BS, early epochs) across all 35 runs. The KL annealing schedule (beta ramps 0→1 over 50 epochs) successfully prevents posterior collapse. MSE is the sole driver of quality differences — KL stays in a narrow band regardless of hyperparameters.
+
+6. **LR is forgiving in the 2^-7 to 2^-10 range.** Results vary by <0.002 val loss across this 8× range. The lesson defaults (LR=1e-3 ≈ 2^-10, BS=256) sit comfortably inside this safe zone.
+
+**Takeaway:** Batch size matters more than learning rate for CVAE training on scRNA-seq data. Use BS 64–128 with LR in the 2^-8 to 2^-9 range for optimal reconstruction. Avoid very large batches unless you proportionally increase epochs. Early stopping is essential — it saved 75–97% of compute across most configurations.
+
 ## Project Structure
 
 ```
@@ -140,9 +176,13 @@ The filtered model wins on 5 of 7 individual metrics (CellType ASW, NMI, Iso ASW
 ├── lesson_02_cvae_conditions/
 │   ├── train_final.py              # Train CVAE with 3 condition types
 │   └── outputs/                    # CVAE checkpoints, UMAPs, benchmark
-└── lesson_03_gene_reconstruction/
-    ├── analyze_gene_reconstruction.py  # Per-gene Pearson/Spearman r + relative RMSE
-    ├── preprocess_filtered.py          # Improved gene selection (filter + min_mean)
-    ├── data/                           # Preprocessed data (2500 filtered genes)
-    └── outputs/                        # Gene tables, histograms, retrained model, benchmarks
+├── lesson_03_gene_reconstruction/
+│   ├── analyze_gene_reconstruction.py  # Per-gene Pearson/Spearman r + relative RMSE
+│   ├── preprocess_filtered.py          # Improved gene selection (filter + min_mean)
+│   ├── data/                           # Preprocessed data (2500 filtered genes)
+│   └── outputs/                        # Gene tables, histograms, retrained model, benchmarks
+└── lesson_04_lr_batchsize/
+    ├── sweep.py                        # LR × BS grid sweep (35 CVAE runs)
+    ├── plot_heatmaps.py                # Polished 3-panel heatmap figure
+    └── outputs/                        # Checkpoints, loss curves, CSV, heatmaps
 ```
