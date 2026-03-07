@@ -20,13 +20,32 @@ We trained a VAE (input → 256 → 128 → 20-dim latent → 128 → 256 → ou
 
 A conditional VAE (CVAE) conditions the encoder and decoder on batch information, encouraging the latent space to represent biological variation while the condition vector absorbs batch effects. But how should we represent the batch?
 
-We compared three conditioning strategies, all using the same CVAE architecture (CVAE_Cont: continuous condition vector concatenated to both encoder input and decoder input):
+We compared three conditioning strategies, all using the same architecture (`CVAE_Cont`: continuous condition vector concatenated to both encoder input and decoder input).
 
-| Condition type | Dim | Description |
-|----------------|:---:|-------------|
-| **onehot** | 8 | One-hot donor ID |
-| **batch_qc** | 3 | Z-scored per-batch mean QC stats (nFeature_RNA, nCount_RNA, pct_counts_mt) |
-| **cell_qc** | 6 | cat(batch_qc, z-scored per-cell QC) |
+### Condition 1: One-hot donor encoding (`onehot`, 8-dim)
+
+Each cell gets a binary indicator vector for its donor. Cell from P3 → `[0,0,1,0,0,0,0,0]`. This gives the model maximum freedom to learn arbitrary per-batch corrections, but encodes no information about *why* batches differ.
+
+### Condition 2: Batch-level QC summary (`batch_qc`, 3-dim)
+
+Instead of an arbitrary ID, we summarize each batch by its mean QC profile — `[nFeature_RNA, nCount_RNA, pct_counts_mt]` — then z-score across the 8 batches. The raw values show a clear two-group structure (P1–P4 are lower-depth, P5–P8 are higher-depth):
+
+| Donor | nFeature | nCount | pct_mt |
+|:-----:|:--------:|:------:|:------:|
+| P1 | 1,859 | 6,531 | 5.1% |
+| P2 | 1,787 | 6,337 | 5.8% |
+| P3 | 1,860 | 6,333 | 5.3% |
+| P4 | 1,787 | 6,212 | 5.0% |
+| P5 | 2,604 | 9,525 | 7.2% |
+| P6 | 2,436 | 8,947 | 6.7% |
+| P7 | 2,495 | 10,393 | 6.0% |
+| P8 | 2,511 | 9,065 | 5.2% |
+
+After z-scoring, all cells from the same donor share the same 3-dim condition vector. This compresses 8 distinct batches into a 3-dim continuous space, which means P1–P4 get similar condition vectors — the model cannot distinguish them as well as one-hot can.
+
+### Condition 3: Batch + cell-level QC (`cell_qc`, 6-dim)
+
+We concatenate the 3-dim batch-level QC (same as above) with each cell's own z-scored QC values: `[batch_nF, batch_nC, batch_pMt, cell_nF, cell_nC, cell_pMt]`. Unlike the other two conditions where all cells in a batch share the same vector, here every cell gets a unique condition. The idea is that cell-level QC captures technical variation at finer granularity than batch means.
 
 All models were trained on the training split for 11 epochs and evaluated on the held-out validation set:
 
@@ -43,7 +62,8 @@ All models were trained on the training split for 11 epochs and evaluated on the
 
 - All three CVAEs improve **scIB-Overall** over the unconditional VAE, driven by better bio conservation (NMI, ARI) and batch correction (Batch ASW).
 - However, **scGraph-CorrWeighted drops** across all CVAEs compared to the VAE. The CVAE conditions out batch information from the latent space — which is the intended behavior for integration — but scGraph evaluates how well the latent space preserves the *original* inter-batch structure, penalizing this removal.
-- Among CVAEs, **one-hot conditioning is the simplest and best**. The 3-dim continuous batch QC summary loses discriminative power (8 batches compressed to 3 dims), and adding per-cell QC (6-dim) introduces noise that hurts bio conservation without helping batch correction.
+- **One-hot wins** despite encoding zero biological knowledge. The 3-dim batch QC compresses 8 batches into a space where P1–P4 cluster together and P5–P8 cluster together — the model cannot correct for within-group differences (e.g. P1 vs P2). One-hot gives each batch its own axis, allowing fine-grained per-batch correction.
+- **Cell-level QC hurts.** Adding per-cell QC introduces 3 extra dimensions of noisy, cell-level variation into the condition. The model may try to use these to explain gene expression variance that is actually biological (e.g. a cell with high nFeature may simply be a more transcriptionally active cell type), corrupting the latent space.
 
 **Takeaway:** Conditioning on batch removes batch effects from the latent space at the cost of losing batch-correlated biological structure (captured by scGraph). Simple one-hot donor encoding is sufficient — continuous QC-based conditions offer no advantage despite being more "informative" in a biological sense. When the goal is integration, one-hot batch conditioning is the right default.
 
