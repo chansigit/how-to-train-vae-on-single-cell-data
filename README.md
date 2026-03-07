@@ -195,7 +195,7 @@ $$\mathcal{L}_{\text{recon}} = -\frac{1}{N \cdot G} \sum_{i,g} \Big[\log\Gamma(x
 
 **How the decoder parameterizes $\mu$ and $\theta$.** The decoder trunk maps `(z, cond_onehot, log_library)` through two hidden layers (128→256 with BatchNorm + ReLU), then splits into two heads:
 
-1. **Scale head**: `Linear(256, n_genes)` → `softmax` → gene proportions $\pi_{ig}$ that sum to 1 across genes. The expected count is $\mu_{ig} = L_i \cdot \pi_{ig}$, where $L_i = \exp(\log\_\text{library}_i)$ is the cell's total raw count. This factorization separates *what* the cell expresses (proportions, learned) from *how deeply* it was sequenced (library size, observed).
+1. **Scale head**: `Linear(256, n_genes)` → `softmax` → gene proportions $\pi_{ig}$ that sum to 1 across genes. The expected count is $\mu_{ig} = L_i \cdot \pi_{ig}$, where $L_i = \exp(\log\text{lib}_i)$ is the cell's total raw count. This factorization separates *what* the cell expresses (proportions, learned) from *how deeply* it was sequenced (library size, observed).
 
 2. **Dispersion head**: `Linear(256, n_genes)` → `softplus` → per-gene, per-cell overdispersion $\theta_{ig} > 0$. When $\theta$ is large, the NB approaches a Poisson; when small, variance far exceeds the mean.
 
