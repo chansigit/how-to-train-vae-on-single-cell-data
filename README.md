@@ -160,11 +160,64 @@ Two fundamental hyperparameters — learning rate and batch size — can dramati
 
 **Takeaway:** Batch size matters more than learning rate for CVAE training on scRNA-seq data. Use BS 64–128 with LR in the 2^-8 to 2^-9 range for optimal reconstruction. Avoid very large batches unless you proportionally increase epochs. Early stopping is essential — it saved 75–97% of compute across most configurations.
 
+## Lesson 5: MSE vs NB Loss — Does the Generative Model Matter?
+
+scRNA-seq data are count-valued with overdispersion — the negative binomial (NB) distribution is their natural generative model. Standard VAEs use MSE loss on log-normalized expression, which implicitly assumes Gaussian noise. Does matching the loss function to the data-generating process produce a better latent space?
+
+### Experimental setup
+
+Both models use the **same encoder input** — `log1p(normalize_total(X_counts))` — and the same architecture (256→128→20-dim latent). Only the decoder and training loss differ:
+
+- **CVAE-MSE**: Standard decoder outputs continuous reconstructions, trained with MSE loss on log-normalized expression. Best config from Lesson 4 (LR=2^-8, BS=64).
+- **CVAE-NB**: NB decoder outputs `(mu, theta)` via softmax proportions × library size. Trained with NB log-likelihood loss on raw counts. Same LR and BS.
+
+The NB decoder computes `px_scale = softmax(h)` (gene proportions) and `theta = softplus(h)` (overdispersion), then `mu = library_size × px_scale`. This forces the decoder to model gene proportions rather than absolute expression levels.
+
+### Benchmark results
+
+![MSE vs NB Benchmark](lesson_05_nb_loss/outputs/benchmark_heatmap.png)
+
+| Model | CellType ASW | NMI | ARI | Iso ASW | Graph conn | Batch ASW | scGraph | Bio avg | Overall |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| CVAE-MSE (ep4) | 0.547 | 0.771 | 0.576 | **0.599** | 0.944 | **0.899** | **0.527** | 0.687 | 0.772 |
+| CVAE-NB (ep5) | **0.554** | **0.803** | **0.681** | 0.562 | **0.959** | 0.898 | 0.493 | **0.712** | **0.786** |
+
+**Observations:**
+
+1. **NB wins on scIB-Overall (0.786 vs 0.772).** The NB decoder improves bio conservation across the board — NMI (+0.032), ARI (+0.105), CellType ASW (+0.007), and Graph connectivity (+0.015). The ARI improvement is particularly large.
+
+2. **Batch correction is unchanged.** Both models achieve Batch ASW ~0.899, confirming that the loss function does not affect batch integration quality when the same onehot conditioning is used.
+
+3. **scGraph slightly favors MSE (0.527 vs 0.493).** The NB model's latent space preserves slightly less of the original inter-batch structure. This is a minor difference and consistent with the NB decoder learning a more "biological" representation that discounts technical batch variation.
+
+4. **Iso ASW slightly favors MSE (0.599 vs 0.562).** The isolated label metric (ILC cells present in <4 batches) is noisy with so few cells.
+
+**Takeaway:** NB likelihood on raw counts produces a better-structured latent space than MSE on log-normalized expression, particularly for cell type clustering (NMI, ARI). The improvement comes "for free" — same encoder, same hyperparameters, same training time. When raw counts are available, prefer NB loss over MSE for CVAE training on scRNA-seq data.
+
+## Conclusions
+
+Five lessons in, a clear picture emerges of what matters — and what doesn't — when training VAEs on single-cell RNA-seq data.
+
+**The basics matter most.** Early stopping (Lesson 1) is non-negotiable: without it, VAEs overfit within 10 epochs and all downstream metrics degrade. Small batch sizes (64–128) consistently outperform large ones regardless of learning rate (Lesson 4), and learning rate is forgiving across a 8× range (2^-7 to 2^-10). These unglamorous engineering choices have a larger impact on latent space quality than any architectural decision we tested.
+
+**Conditioning works, but keep it simple.** One-hot batch encoding beats biologically-motivated QC-based conditions (Lesson 2). The model needs the freedom to learn arbitrary per-batch corrections — compressing batch identity into a continuous QC space removes that freedom without compensating gains. Adding per-cell QC actively hurts by leaking biological variation into the condition vector.
+
+**Garbage in, garbage out.** Standard HVG selection (seurat_v3) includes hundreds of unreconstructable genes — immunoglobulin variable regions, predicted genes, non-coding RNAs with near-zero expression (Lesson 3). Filtering these out before training eliminates wasted model capacity and improves 5 of 7 benchmark metrics. Gene selection quality matters as much as model architecture.
+
+**Match the loss to the data.** Replacing MSE on log-normalized expression with NB likelihood on raw counts improves scIB-Overall from 0.772 to 0.786, driven by large gains in cell type clustering (ARI: +0.105, NMI: +0.032) with no loss in batch correction (Lesson 5). The improvement comes for free — same encoder, same hyperparameters, same training time. scRNA-seq counts are overdispersed integers; the NB distribution respects this while MSE on log-normalized data does not.
+
+**Recommended recipe for CVAE on scRNA-seq:**
+1. Filter HVGs to remove nonsense genes and near-zero-expression features
+2. One-hot batch conditioning
+3. NB loss on raw counts (encoder still sees log-normalized input)
+4. BS=64, LR=2^-8, KL annealing over 50 epochs
+5. Early stopping with patience=10 and warmup=5
+
 ## Project Structure
 
 ```
 .
-├── models.py                       # VAE, CVAE, CVAE_Cont architectures + loss
+├── models.py                       # VAE, CVAE, CVAE_Cont, CVAE_NB + losses
 ├── preprocess_data.py              # h5ad → train.pt / test.pt / metadata.json
 ├── benchmark.py                    # scIB + scGraph evaluation
 ├── visualize.py                    # UMAP from any checkpoint
@@ -181,8 +234,14 @@ Two fundamental hyperparameters — learning rate and batch size — can dramati
 │   ├── preprocess_filtered.py          # Improved gene selection (filter + min_mean)
 │   ├── data/                           # Preprocessed data (2500 filtered genes)
 │   └── outputs/                        # Gene tables, histograms, retrained model, benchmarks
-└── lesson_04_lr_batchsize/
-    ├── sweep.py                        # LR × BS grid sweep (35 CVAE runs)
-    ├── plot_heatmaps.py                # Polished 3-panel heatmap figure
-    └── outputs/                        # Checkpoints, loss curves, CSV, heatmaps
+├── lesson_04_lr_batchsize/
+│   ├── sweep.py                        # LR × BS grid sweep (35 CVAE runs)
+│   ├── plot_heatmaps.py                # Polished 3-panel heatmap figure
+│   └── outputs/                        # Checkpoints, loss curves, CSV, heatmaps
+└── lesson_05_nb_loss/
+    ├── preprocess_counts.py            # Save raw counts + log-normalized for NB training
+    ├── train_nb.py                     # Train CVAE_NB with NB loss
+    ├── benchmark_lesson5.py            # Compare MSE vs NB embeddings
+    ├── data/                           # train_counts.pt, test_counts.pt
+    └── outputs/                        # NB checkpoint, loss curves, benchmark
 ```
